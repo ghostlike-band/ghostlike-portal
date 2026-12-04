@@ -1160,12 +1160,13 @@
   // Nichts angehakt heißt: auf alle Mitglieder aufteilen
   const allIds = () => S.members.map((m) => m.id);
   const isAll = (ids) => !ids.length || (ids.length === S.members.length && allIds().every((id) => ids.includes(id)));
+  // Standard: ganze Band angehakt; abhaken, wer nicht mitzahlt
   function fillSplit(ids) {
-    const set = new Set(isAll(ids) ? [] : ids);
+    const set = new Set(isAll(ids) ? allIds() : ids);
     $('#k-split').innerHTML = S.members.map((m) => `<label><input type="checkbox" value="${m.id}" ${set.has(m.id) ? 'checked' : ''}><span>${esc(m.name)}</span></label>`).join('');
   }
   const pickedSplit = () => $$('#k-split input:checked').map((i) => +i.value);
-  const currentSplit = () => { const p = pickedSplit(); return p.length ? p : allIds(); };
+  const currentSplit = () => pickedSplit();
   function updateHint() {
     const a = parseEuro($('#k-amount').value) || 0, from = +$('#k-from').value, e = euro(a);
     let t = '';
@@ -1175,8 +1176,9 @@
       $('#k-split').classList.toggle('is-off', !from);
       if (!from) t = `${e} gehen aus der Bandkasse, niemand schuldet etwas.`;
       else {
+        if (!split.length) { $('#k-hint').textContent = 'Bitte mindestens eine Person anhaken.'; return; }
         const share = euro(Math.floor(a / split.length)), others = split.filter((id) => id !== from).map(whoDu);
-        t = `${!pickedSplit().length ? `Geteilt durch alle ${split.length}` : 'Geteilt durch ' + split.length}: ${share} pro Person.` + (others.length ? ` ${others.join(', ')} ${others.length > 1 || others[0] === 'Du' ? 'schulden' : 'schuldet'} ${from === S.me.id ? 'dir' : who(from)} je ${share}.` : '');
+        t = `Geteilt durch ${split.length}${isAll(split) ? ' (ganze Band)' : ''}: ${share} pro Person.` + (others.length ? ` ${others.join(', ')} ${others.length > 1 || others[0] === 'Du' ? 'schulden' : 'schuldet'} ${from === S.me.id ? 'dir' : who(from)} je ${share}.` : '');
       }
     }
     $('#k-hint').textContent = t;
@@ -1193,14 +1195,14 @@
     $('#k-from').innerHTML = kind === 'in' ? opt(0, 'In der Bandkasse') + people.join('') : people.join('') + opt(0, 'Bandkasse');
     $('#k-cat').innerHTML = Object.entries(K.categories).filter(([k]) => k !== 'beitrag').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
     $('#k-cat').value = d.category || 'sonstiges';
-    fillSplit(b ? d.split : []);
+    fillSplit(b ? d.split : allIds());
     $('#k-split-box').hidden = kind === 'in';
     $('#k-amount').value = d.amount ? (d.amount / 100).toFixed(2).replace('.', ',') : '';
     $('#k-date').value = d.date || new Date().toISOString().slice(0, 10);
     $('#k-title').value = d.title || '';
     $('#k-note').value = d.note || '';
     // „Mehr Optionen“ nur offen, wenn die Buchung davon Gebrauch macht
-    const special = !!b && (kind === 'out' && !isAll(b.split) || !!b.note || !!b.receipt);
+    const special = !!b && (!!b.note || !!b.receipt);
     $('#k-mehr').open = special;
     $('#k-delete').hidden = !b;
     $('#k-save').textContent = 'Speichern';
@@ -1210,6 +1212,7 @@
     $('#k-amount').focus({ preventScroll: true });
   }
   $('#k-new-out').addEventListener('click', () => openCashForm('out'));
+  $('#k-split-all').addEventListener('click', () => { $$('#k-split input').forEach((i) => { i.checked = true; }); updateHint(); });
   $('#k-new-in').addEventListener('click', () => openCashForm('in'));
   $('#k-cancel').addEventListener('click', () => { $('#k-form').hidden = true; K.editing = null; });
   $('#k-form').addEventListener('input', updateHint);
@@ -1218,6 +1221,7 @@
     e.preventDefault();
     const from = +$('#k-from').value;
     const split = K.kind === 'in' || !from ? [] : currentSplit();
+    if (K.kind === 'out' && from && !split.length) { toast('Bitte mindestens eine Person anhaken'); return; }
     const body = { kind: K.kind, amount: (parseEuro($('#k-amount').value) / 100).toFixed(2), date: $('#k-date').value, title: $('#k-title').value.trim(), category: $('#k-cat').value, from, to: 0, note: $('#k-note').value.trim(), split };
     const btn = $('#k-save'); btn.disabled = true;
     try {

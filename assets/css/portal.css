@@ -794,3 +794,4 @@ i.is-down { color: #d9776b; font-style: normal; }
   .pl-row__detail, .pl-row--rel .pl-row__detail { padding-left: 0; }
 }
 .k-v.is-duplicate .label, .k-v.is-duplicate > b { text-decoration: line-through; opacity: .45; }
+.k-split-all { margin-left: 8px; text-transform: none; letter-spacing: 0; }

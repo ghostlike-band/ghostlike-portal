@@ -324,9 +324,9 @@ $mark = '<svg viewBox="0 0 172 289" aria-hidden="true"><path d="' . esc_attr( $g
 				<label class="feld"><span class="meta">Betrag (€)</span><input id="k-amount" inputmode="decimal" placeholder="0,00" required autocomplete="off"></label>
 				<label class="feld"><span class="meta">Wofür?</span><input id="k-title" maxlength="190" required placeholder="z. B. Mixing Mikrofilet"></label>
 				<label class="feld"><span class="meta" id="k-from-label">Wer hat bezahlt?</span><select id="k-from"></select></label>
+				<fieldset class="feld" id="k-split-box"><legend class="meta">Aufteilen auf <button type="button" class="link meta k-split-all" id="k-split-all">ganze Band</button></legend><div class="who-pick" id="k-split"></div></fieldset>
 				<details class="k-mehr" id="k-mehr">
 					<summary class="meta">Mehr Optionen ▾</summary>
-					<fieldset class="feld" id="k-split-box"><legend class="meta">Aufteilen auf · nichts angehakt = alle</legend><div class="who-pick" id="k-split"></div></fieldset>
 					<label class="feld"><span class="meta">Datum</span><input type="date" id="k-date"></label>
 					<label class="feld"><span class="meta">Kategorie</span><select id="k-cat"></select></label>
 					<label class="feld"><span class="meta">Beleg (Foto oder PDF)</span><input type="file" id="k-receipt" accept="image/*,.pdf,.heic"></label>

@@ -41,7 +41,9 @@ add_action( 'admin_post_glp_cash', function () {
 	foreach ( array( 'kind', 'amount', 'date', 'title', 'category', 'from', 'to', 'note' ) as $k ) {
 		$req->set_param( $k, $in[ $k ] ?? '' );
 	}
-	$req->set_param( 'split', array_map( 'intval', (array) ( $in['split'] ?? array() ) ) );
+	// Aufteilung nur bei Ausgaben, die ein Mitglied bezahlt hat (wie im Portal); sonst würde sie Einnahmen/Kassen-Ausgaben verfälschen
+	$is_split = ( $in['kind'] ?? '' ) === 'out' && (int) ( $in['from'] ?? 0 );
+	$req->set_param( 'split', $is_split ? array_map( 'intval', (array) ( $in['split'] ?? array() ) ) : array() );
 	$data = glp_cash_input( $req );
 	if ( is_wp_error( $data ) ) {
 		wp_safe_redirect( add_query_arg( array( 'm' => rawurlencode( 'err:' . $data->get_error_message() ), 'edit' => $id ?: 'new' ), $back ) );
@@ -155,7 +157,7 @@ function glp_cash_admin_form( $b ) {
 	$d       = $b ?: array( 'id' => 0, 'kind' => 'out', 'amount' => 0, 'date' => current_time( 'Y-m-d' ), 'title' => '', 'category' => 'sonstiges', 'from' => get_current_user_id(), 'to' => 0, 'split' => array(), 'note' => '', 'status' => 'ok' );
 	$members = glp_members();
 	$all     = array_map( 'intval', array_column( $members, 'id' ) );
-	$split   = ( count( $d['split'] ) === count( $all ) && ! array_diff( $all, $d['split'] ) ) ? array() : $d['split']; // „alle“ = nichts angehakt
+	$split   = $d['split'] ?: $all; // Standard: ganze Band angehakt
 	$people  = function ( $sel ) use ( $members ) {
 		echo '<option value="0"' . selected( $sel, 0, false ) . '>Bandkasse</option>';
 		foreach ( $members as $m ) {
@@ -184,7 +186,7 @@ function glp_cash_admin_form( $b ) {
 				<?php foreach ( $members as $m ) : ?>
 					<label style="margin-right:14px"><input type="checkbox" name="split[]" value="<?php echo (int) $m['id']; ?>" <?php checked( in_array( (int) $m['id'], $split, true ) ); ?>> <?php echo esc_html( $m['name'] ); ?></label>
 				<?php endforeach; ?>
-				<p class="description">Nichts angehakt = auf alle Mitglieder aufteilen.</p></fieldset></td></tr>
+				<p class="description">Standard: ganze Band. Abhaken, wer nicht mitzahlt (nichts angehakt = ebenfalls alle).</p></fieldset></td></tr>
 			<tr><th><label for="c-cat">Kategorie</label></th><td><select name="category" id="c-cat">
 				<?php foreach ( glp_cash_categories() as $k => $l ) : ?>
 					<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $d['category'], $k ); ?>><?php echo esc_html( $l ); ?></option>
