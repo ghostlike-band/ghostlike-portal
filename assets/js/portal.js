@@ -31,7 +31,7 @@
       });
       const json = await res.json().catch(() => ({}));
       if (res.status === 401 || res.status === 403) { toast('Sitzung abgelaufen – bitte neu einloggen.'); setTimeout(() => location.reload(), 1500); }
-      if (!res.ok) throw new Error(json.message || 'Speichern fehlgeschlagen.');
+      if (!res.ok) { const err = new Error(json.message || 'Speichern fehlgeschlagen.'); err.status = res.status; err.code = json.code || ''; throw err; }
       return json;
     } finally { busy--; }
   }
@@ -1102,7 +1102,7 @@
       const what = b.kind === 'out' ? (b.from ? `${esc(whoDu(b.from))} hat bezahlt` : 'aus der Bandkasse') + (b.split.length && b.split.length < S.members.length ? ` · geteilt mit ${b.split.map((id) => esc(whoDu(id))).join(', ')}` : '')
         : b.kind === 'in' ? (b.from ? `Geld liegt bei ${esc(whoDu(b.from))}` : 'in die Bandkasse')
         : b.kind === 'move' ? `${esc(whoDu(b.from))} → ${esc(whoDu(b.to))}${b.note ? ' · ' + esc(b.note) : ''}` : `Beitrag von ${esc(whoDu(b.from))}`;
-      const st = b.status === 'pending' ? ' · ⏳ unbestätigt' : b.status === 'rejected' ? ' · nicht angekommen' : '';
+      const st = b.status === 'pending' ? ' · ⏳ unbestätigt' : b.status === 'rejected' ? ' · nicht angekommen' : b.status === 'duplicate' ? ' · doppelt gemeldet, verworfen' : '';
       const mine = S.me.admin || b.by === S.me.id;
       return `<li class="k-v k-v--${b.kind} ${b.status !== 'ok' ? 'is-' + b.status : ''}">
         <span class="meta">${esc(short(b.date))}</span>
@@ -1122,8 +1122,20 @@
     if (cf) {
       const ok = cf.dataset.ok === '1';
       if (!ok && !confirm('Zahlung als „nicht angekommen“ markieren? Der Betrag bleibt dann offen.')) return;
-      try { await api(`cash/${cf.dataset.kConfirm}/confirm`, { method: 'POST', body: { ok } }); await loadCash(); toast(ok ? 'Bestätigt ✓' : 'Als nicht angekommen markiert'); }
-      catch (err) { toast(err.message); }
+      const send = (body) => api(`cash/${cf.dataset.kConfirm}/confirm`, { method: 'POST', body });
+      try { await send({ ok }); await loadCash(); toast(ok ? 'Bestätigt ✓' : 'Als nicht angekommen markiert'); }
+      catch (err) {
+        if (err.code !== 'glp_cash_dup') { toast(err.message); return; }
+        // Schon als erhalten eingetragen: dieselbe Zahlung (verwerfen) oder eine zusätzliche?
+        try {
+          if (confirm(err.message + '\n\nOK = Ja, dieselbe Zahlung → Meldung verwerfen\nAbbrechen = Nein, das ist eine zusätzliche Zahlung')) {
+            await send({ ok: false, duplicate: true }); toast('Doppelte Meldung verworfen ✓');
+          } else if (confirm('Als zusätzliche Zahlung bestätigen? Der Betrag wird dann zusätzlich verbucht.')) {
+            await send({ ok: true, force: true }); toast('Bestätigt ✓');
+          }
+          await loadCash();
+        } catch (e2) { toast(e2.message); }
+      }
       return;
     }
     const st = e.target.closest('[data-k-settle-i]');
@@ -1131,10 +1143,16 @@
     const d = K.shown[+st.dataset.kSettleI]; if (!d) return;
     const method = st.dataset.method;
     if (!confirm(`${whoDu(d.debtor)} → ${whoDu(d.creditor)}: ${euro(d.amount)}${method ? ' (' + method + ')' : ''} als bezahlt eintragen?`)) return;
+    const body = { kind: 'move', amount: (d.amount / 100).toFixed(2), date: new Date().toISOString().slice(0, 10), from: d.debtor, to: d.creditor, title: `Ausgleich ${who(d.debtor)} → ${who(d.creditor)}`, note: method };
     try {
-      const r = await api('cash', { method: 'POST', body: { kind: 'move', amount: (d.amount / 100).toFixed(2), date: new Date().toISOString().slice(0, 10), from: d.debtor, to: d.creditor, title: `Ausgleich ${who(d.debtor)} → ${who(d.creditor)}`, note: method } });
+      let r;
+      try { r = await api('cash', { method: 'POST', body }); }
+      catch (err) {
+        if (err.code !== 'glp_cash_dup' || !confirm(err.message)) { if (err.code !== 'glp_cash_dup') toast(err.message); await loadCash(); return; }
+        r = await api('cash', { method: 'POST', body: { ...body, force: true } });
+      }
       await loadCash();
-      toast(r.status === 'pending' ? `Eingetragen ✓ · ${d.creditor ? who(d.creditor) : 'Jemand aus der Band'} bestätigt noch` : 'Eingetragen ✓ · quitt');
+      toast(r.merged ? r.message : r.status === 'pending' ? `Eingetragen ✓ · ${d.creditor ? who(d.creditor) : 'Jemand aus der Band'} bestätigt noch` : 'Eingetragen ✓ · quitt');
     } catch (err) { toast(err.message); }
   });
 

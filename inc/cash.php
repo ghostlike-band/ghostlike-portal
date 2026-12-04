@@ -291,6 +291,12 @@ function glp_rest_cash_create( WP_REST_Request $req ) {
 	// Zahlungen (Ausgleich) gelten erst, wenn der Empfänger sie bestätigt.
 	// Ausnahme: der Empfänger trägt sie selbst ein („Bar erhalten“).
 	$data['status'] = $data['kind'] === 'move' && glp_cash_needs_confirm( $data['to_id'], $data['from_id'], $me ) ? 'pending' : 'ok';
+	if ( $data['kind'] === 'move' ) {
+		$merged = glp_cash_guard_move( $data, $me, (bool) $req->get_param( 'force' ) );
+		if ( $merged !== null ) {
+			return $merged; // Meldung bestätigt statt doppelt gebucht, oder Rückfrage wegen Doppelung
+		}
+	}
 	$wpdb->insert( glp_table( 'cash' ), $data + array( 'created_by' => $me, 'created_at' => current_time( 'mysql' ), 'confirmed_by' => $data['status'] === 'ok' && $data['kind'] === 'move' ? $me : 0 ) );
 	$id = (int) $wpdb->insert_id;
 	if ( ! $id ) {
@@ -303,6 +309,57 @@ function glp_rest_cash_create( WP_REST_Request $req ) {
 		glp_log( 'Bandkasse: ' . $data['title'] . ' · ' . glp_cash_money( $data['amount'] ) );
 	}
 	return glp_ok( array( 'id' => $id, 'status' => $data['status'] ) );
+}
+
+/** Was $debtor $creditor laut bestätigten Buchungen noch schuldet (0 = nichts offen). */
+function glp_cash_open( $debtor, $creditor ) {
+	foreach ( glp_cash_debts( glp_cash_all() ) as $d ) {
+		if ( (int) $d['debtor'] === (int) $debtor && (int) $d['creditor'] === (int) $creditor ) {
+			return (int) $d['amount'];
+		}
+	}
+	return 0;
+}
+
+/** Gemeldete, noch unbestätigte Zahlungen zwischen zwei Personen (älteste zuerst). */
+function glp_cash_pending_between( $from, $to ) {
+	global $wpdb;
+	return $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . glp_table( 'cash' ) . " WHERE kind = 'move' AND status = 'pending' AND from_id = %d AND to_id = %d ORDER BY id ASC", (int) $from, (int) $to ) );
+}
+
+/**
+ * Schutz vor Doppelbuchungen bei Ausgleichen:
+ * - Der Empfänger trägt „Erhalten“ ein, obwohl schon eine Meldung des Zahlenden offen ist → die Meldung wird bestätigt, keine zweite Buchung.
+ * - Mehr eintragen als offen ist (z. B. schon als erhalten markiert) → Rückfrage, außer $force.
+ * Gibt eine Antwort zurück, wenn nichts neu gebucht werden soll, sonst null.
+ */
+function glp_cash_guard_move( $data, $me, $force ) {
+	global $wpdb;
+	$from = (int) $data['from_id'];
+	$to   = (int) $data['to_id'];
+	if ( $data['status'] === 'ok' ) {
+		$pending = glp_cash_pending_between( $from, $to );
+		$sum     = array_sum( array_map( fn( $p ) => (int) $p->amount, $pending ) );
+		if ( $pending && $sum >= (int) $data['amount'] ) {
+			foreach ( $pending as $p ) {
+				$wpdb->update( glp_table( 'cash' ), array( 'status' => 'ok', 'confirmed_by' => $me, 'updated_at' => current_time( 'mysql' ) ), array( 'id' => $p->id ) );
+			}
+			glp_log( 'Bandkasse: Zahlung ' . glp_user_name( $from ) . ' → ' . ( $to ? glp_user_name( $to ) : 'Bandkasse' ) . ' · ' . glp_cash_money( $sum ) . ' bestätigt ✓ (war schon gemeldet)' );
+			return glp_ok( array( 'id' => (int) $pending[0]->id, 'status' => 'ok', 'merged' => true, 'message' => glp_user_name( $from ) . ' hatte die Zahlung schon gemeldet. Die Meldung ist jetzt bestätigt, nichts doppelt gebucht.' ) );
+		}
+	}
+	if ( $force ) {
+		return null;
+	}
+	$open = glp_cash_open( $from, $to );
+	if ( (int) $data['amount'] > $open + 1 ) {
+		$who = $to ? glp_user_name( $to ) : 'der Bandkasse';
+		$msg = $open > 0
+			? sprintf( '%s schuldet %s nur noch %s. Trotzdem %s eintragen?', glp_user_name( $from ), $who, glp_cash_money( $open ), glp_cash_money( (int) $data['amount'] ) )
+			: sprintf( 'Zwischen %s und %s ist nichts mehr offen. Wurde die Zahlung vielleicht schon eingetragen?', glp_user_name( $from ), $to ? glp_user_name( $to ) : 'der Bandkasse' );
+		return new WP_REST_Response( array( 'message' => $msg, 'code' => 'glp_cash_dup', 'open' => $open ), 409 );
+	}
+	return null;
 }
 
 /** Muss diese Zahlung noch vom Empfänger bestätigt werden? */
@@ -334,11 +391,24 @@ function glp_rest_cash_confirm( WP_REST_Request $req ) {
 	if ( ! glp_cash_can_confirm( $row, $uid ) ) {
 		return glp_err( 'Diese Zahlung kann nur der Empfänger bestätigen.' );
 	}
-	$ok = (bool) $req->get_param( 'ok' );
-	$wpdb->update( glp_table( 'cash' ), array( 'status' => $ok ? 'ok' : 'rejected', 'confirmed_by' => $uid, 'updated_at' => current_time( 'mysql' ) ), array( 'id' => $row->id ) );
+	$ok  = (bool) $req->get_param( 'ok' );
+	$dup = (bool) $req->get_param( 'duplicate' );
+	// Schon als erhalten eingetragen? Dann nicht stillschweigend doppelt bestätigen.
+	if ( $ok && ! $req->get_param( 'force' ) ) {
+		$open = glp_cash_open( (int) $row->from_id, (int) $row->to_id );
+		if ( (int) $row->amount > $open + 1 ) {
+			return new WP_REST_Response( array(
+				'message' => sprintf( 'Achtung: Von %s ist laut Bandkasse %s. Ist diese Meldung über %s dieselbe Zahlung, die schon eingetragen ist?', glp_user_name( $row->from_id ), $open > 0 ? 'nur noch ' . glp_cash_money( $open ) . ' offen' : 'nichts mehr offen', glp_cash_money( (int) $row->amount ) ),
+				'code'    => 'glp_cash_dup',
+				'open'    => $open,
+			), 409 );
+		}
+	}
+	$status = $ok ? 'ok' : ( $dup ? 'duplicate' : 'rejected' );
+	$wpdb->update( glp_table( 'cash' ), array( 'status' => $status, 'confirmed_by' => $uid, 'updated_at' => current_time( 'mysql' ) ), array( 'id' => $row->id ) );
 	$to = (int) $row->to_id ? glp_user_name( $row->to_id ) : 'Bandkasse';
-	glp_log( 'Bandkasse: Zahlung ' . glp_user_name( $row->from_id ) . ' → ' . $to . ' · ' . glp_cash_money( (int) $row->amount ) . ( $ok ? ' bestätigt ✓' : ' nicht angekommen' ) );
-	return glp_ok( array( 'status' => $ok ? 'ok' : 'rejected' ) );
+	glp_log( 'Bandkasse: Zahlung ' . glp_user_name( $row->from_id ) . ' → ' . $to . ' · ' . glp_cash_money( (int) $row->amount ) . ( $ok ? ' bestätigt ✓' : ( $dup ? ' war doppelt gemeldet, verworfen' : ' nicht angekommen' ) ) );
+	return glp_ok( array( 'status' => $status ) );
 }
 
 /** Mail an den Empfänger: bitte bestätigen */

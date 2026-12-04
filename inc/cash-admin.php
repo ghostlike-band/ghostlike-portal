@@ -48,7 +48,7 @@ add_action( 'admin_post_glp_cash', function () {
 		exit;
 	}
 	// Admin legt den Status direkt fest – keine Bestätigung nötig
-	$status               = in_array( $in['status'] ?? 'ok', array( 'ok', 'pending', 'rejected' ), true ) ? $in['status'] : 'ok';
+	$status               = in_array( $in['status'] ?? 'ok', array( 'ok', 'pending', 'rejected', 'duplicate' ), true ) ? $in['status'] : 'ok';
 	$data['status']       = $data['kind'] === 'move' ? $status : 'ok';
 	$data['confirmed_by'] = $data['status'] === 'ok' ? get_current_user_id() : 0;
 	$data['updated_at']   = current_time( 'mysql' );
@@ -107,7 +107,7 @@ function glp_cash_admin_list() {
 	global $wpdb;
 	$rows  = array_map( 'glp_cash_row', $wpdb->get_results( 'SELECT * FROM ' . glp_table( 'cash' ) . ' ORDER BY booked_on DESC, id DESC' ) );
 	$kinds = array( 'out' => 'Ausgabe', 'in' => 'Einnahme', 'move' => 'Ausgleich', 'fee' => 'Beitrag' );
-	$stat  = array( 'ok' => '✓', 'pending' => '⏳ unbestätigt', 'rejected' => '✗ nicht angekommen' );
+	$stat  = array( 'ok' => '✓', 'pending' => '⏳ unbestätigt', 'rejected' => '✗ nicht angekommen', 'duplicate' => '⊘ doppelt, verworfen' );
 	$all   = array_map( 'intval', array_column( glp_members(), 'id' ) );
 	$base  = admin_url( 'admin.php?page=ghostlike-cash' );
 	?>
@@ -194,6 +194,7 @@ function glp_cash_admin_form( $b ) {
 				<option value="ok" <?php selected( $d['status'], 'ok' ); ?>>✓ bestätigt</option>
 				<option value="pending" <?php selected( $d['status'], 'pending' ); ?>>⏳ wartet auf Bestätigung</option>
 				<option value="rejected" <?php selected( $d['status'], 'rejected' ); ?>>✗ nicht angekommen</option>
+				<option value="duplicate" <?php selected( $d['status'], 'duplicate' ); ?>>⊘ doppelt gemeldet, verworfen</option>
 			</select></td></tr>
 			<tr><th><label for="c-receipt">Beleg</label></th><td>
 				<?php if ( ! empty( $d['receipt'] ) ) : ?>
